@@ -26,6 +26,28 @@ android {
     packaging {
         jniLibs { useLegacyPackaging = true }
         dex { useLegacyPackaging = true }
+        // Exclude file yang tidak perlu untuk APK lebih kecil
+        resources {
+            excludes += listOf(
+                "META-INF/*.kotlin_module",
+                "META-INF/*.version",
+                "META-INF/services/*",
+                "about.html",
+                "README*",
+                "LICENSE*",
+                "NOTICE*",
+                "THIRD_PARTY_NOTICES*",
+                "*.md",
+                "assets/*.md",
+                "assets/help/**/*.md",
+                "assets/effects/**/*.md",
+                "assets/fonts/*.md",
+                "assets/emoji/*.md"
+            )
+        }
+        jni {
+            excludes += listOf("**/*.so!arm64-v8a,**/*.so!armeabi-v7a,**/*.so!x86,**/*.so!x86_64")
+        }
     }
 
     androidResources {
