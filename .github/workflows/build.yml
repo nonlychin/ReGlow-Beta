@@ -42,8 +42,6 @@ jobs:
         run: |
           rm -rf third_party/whisper.cpp/models third_party/whisper.cpp/examples third_party/whisper.cpp/bindings third_party/ncnn/examples third_party/ncnn/benchmark third_party/ncnn/python third_party/ncnn/images
           echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
-      - name: Build Skia for Android
-        run: tools/build_skia.sh
       - name: Build the foss APK (Beta, arm64-v8a, minSdk 24)
         run: ./gradlew :app:assembleFossRelease --no-daemon
       - name: Check unsigned APK packaging
