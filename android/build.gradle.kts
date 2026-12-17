@@ -37,16 +37,22 @@ android {
     defaultConfig {
         applicationId = if (testCopy) "com.reglow.app.test" else "com.reglow.app"
         if (testCopy) versionNameSuffix = "-test"
-        manifestPlaceholders["appLabel"] = if (testCopy) "ReGlow Test" else "ReGlow"
-        minSdk = 33
+        manifestPlaceholders["appLabel"] = if (testCopy) "ReGlow Beta Test" else "ReGlow Beta"
+        minSdk = 24
         targetSdk = 37
         versionCode = appVersion.getProperty("versionCode").toInt()
-        versionName = appVersion.getProperty("versionName")
+        versionName = appVersion.getProperty("versionName") + "-beta"
         buildConfigField("boolean", "COMPATIBLE", "false")
         buildConfigField("boolean", "TOOL_VERIFY_OFF", "false")
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static") }
         }
+        ndk {
+            abiFilters += appAbi
+        }
+        // Optimasi memori untuk perangkat rendah (700MB RAM)
+        resConfigs "en", "id"
+        shrinkResources = true
     }
 
     externalNativeBuild {
@@ -73,12 +79,17 @@ android {
     buildTypes {
         debug {
             buildConfigField("boolean", "TOOL_VERIFY_OFF", toolVerificationOff.toString())
+            // Beta: minify debug agar APK lebih ringan untuk perangkat rendah
+            isMinifyEnabled = true
+            shrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), file("proguard-rules.pro"))
         }
         release {
             buildConfigField("boolean", "TOOL_VERIFY_OFF", "false")
             signingConfig = signingConfigs.findByName("release")
             vcsInfo.include = false
             isMinifyEnabled = true
+            shrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), file("proguard-rules.pro"))
         }
     }
