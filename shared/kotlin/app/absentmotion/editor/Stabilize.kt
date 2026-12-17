@@ -24,8 +24,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal const val STABILIZER_EFFECT = "absent.stabilizer"
-private val LEVEL_SECONDS = floatArrayOf(0f, 0.25f, 0.6f, 1.5f)
-private const val MAX_ZOOM = 1.6f
+// Smoothing window per level (seconds). Higher = smoother but slower response.
+private val LEVEL_SECONDS = floatArrayOf(0f, 0.5f, 1.2f, 2.5f)
+private const val MAX_ZOOM = 2.5f
 private const val STEADY_TOLERANCE = 0.0002f
 
 internal class StabSource(val uri: String, val width: Int, val height: Int, val from: Long, val to: Long, val samples: List<Pair<Long, FloatArray>>) {
@@ -97,7 +98,11 @@ internal fun Scene.stabPath(layer: Layer, effect: XmlNode, source: StabSource): 
     val span = (samples.last().first - samples.first().first).coerceAtLeast(1)
     val sigma = LEVEL_SECONDS[level] * (samples.size - 1) * 1_000_000f / span
     val raw = samples.map { it.second }
-    val smooth = smoothFace(raw, FloatArray(raw.size) { sigma })
+    // Multi-pass Gaussian smoothing: each pass further reduces jitter while keeping the overall motion.
+    var smooth = smoothFace(raw, FloatArray(raw.size) { sigma })
+    for (pass in 1 until 3) {
+        smooth = smoothFace(smooth, FloatArray(raw.size) { sigma * 0.5f })
+    }
     val pts = LongArray(samples.size) { samples[it].first }
     val timing = VideoTiming(layer)
     val aspect = source.height.toFloat() / source.width
