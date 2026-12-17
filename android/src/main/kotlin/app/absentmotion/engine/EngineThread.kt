@@ -908,6 +908,9 @@ class EngineThread(private val background: Int, context: Context? = null, privat
         suspend fun renderInto(buffer: HardwareBuffer, timeMs: Int): Boolean =
             atFrame(document, timeMs, smoothing, fps) { engine().renderBuffer(buffer, timeMs.toDouble(), 0xFF000000.toInt()) == 0 }
 
+        suspend fun setVideoFrame(uri: String, layerId: Long, pts: Long, buffer: HardwareBuffer, standard: Int = 0, range: Int = 0): Boolean =
+            withContext(dispatcher) { engine().setVideoFrame(uri, layerId, pts, buffer, standard, range) }
+
         suspend fun releaseBuffers() = withContext(NonCancellable + dispatcher) { engine?.releaseBuffers() }
 
         suspend fun interpolateFrame(uri: String, layerId: Long, frames: LongArray, t: Float, mode: Int, soft: Boolean, blur: Float, params: FloatArray, made: android.graphics.Bitmap? = null): Boolean =

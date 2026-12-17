@@ -5,6 +5,7 @@ import app.absentmotion.platform.alias
 import app.absentmotion.platform.hardware
 import app.absentmotion.platform.intOr
 import android.hardware.HardwareBuffer
+import android.graphics.Bitmap
 import android.media.ImageWriter
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -23,6 +24,8 @@ import app.absentmotion.engine.EngineThread
 import app.absentmotion.i18n.UiText
 import app.absentmotion.i18n.txt
 import app.absentmotion.model.Scene
+import app.absentmotion.model.Layer
+import app.absentmotion.model.VideoTiming
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -453,6 +456,98 @@ private fun hardwareEncodes(mime: String, width: Int, height: Int): Boolean = Me
 internal fun turnsForEncoder(s: ExportSettings, width: Int, height: Int): Boolean = Tier.compatible && width < height &&
     turnsToLandscape(width, height, s.container, hardwareEncodes(s.codec.mime, width, height), hardwareEncodes(s.codec.mime, height, width), true)
 
+private suspend fun renderInterpolatedFrame(
+    engine: EngineThread, scene: Scene, s: ExportSettings,
+    buffer: HardwareBuffer, k: Int, presentNs: Long,
+    interpolationMode: Int, videoLayerId: Long, videoUri: String, sceneFps: Double,
+    width: Int, height: Int
+): Boolean {
+    if (Build.VERSION.SDK_INT < 26 || interpolationMode == 0 || videoLayerId < 0) {
+        return engine.exportSession(scene, s.smoothing, s.fps) {
+            renderInto(buffer, frameTimeMs(scene, s.fps, k))
+        }
+    }
+    val fps = s.fps
+    val outputTimeUs = k * 1_000_000L / fps
+    val frameDurationUs = (1_000_000.0 / sceneFps).toLong().coerceAtLeast(1)
+    val frameA = (outputTimeUs / frameDurationUs) * frameDurationUs
+    val frameB = frameA + frameDurationUs
+    val t = ((outputTimeUs - frameA).toFloat() / frameDurationUs.toFloat()).coerceIn(0f, 1f)
+
+    // Render 2 frame sumber ke buffer sementara
+    val usage = HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_CPU_READ_OFTEN
+    val bufA = HardwareBuffer.create(HardwareBuffer.Format.RGBA_8888, width, height, 1, usage)
+    var okA = false
+    try {
+        okA = engine.exportSession(scene, s.smoothing, s.fps) {
+            renderInto(bufA, frameTimeMs(scene, sceneFps.toInt(), (frameA / 1000).toInt()))
+        }
+    } finally {
+        if (!okA) bufA.close()
+    }
+    if (!okA) return false
+
+    val bufB = HardwareBuffer.create(HardwareBuffer.Format.RGBA_8888, width, height, 1, usage)
+    var okB = false
+    try {
+        okB = engine.exportSession(scene, s.smoothing, s.fps) {
+            renderInto(bufB, frameTimeMs(scene, sceneFps.toInt(), (frameB / 1000).toInt()))
+        }
+    } finally {
+        if (!okB) bufB.close()
+    }
+    if (!okB) { bufA.close(); return false }
+
+    // Set ke native engine untuk interpolasi
+    var okSet = false
+    try {
+        okSet = engine.setVideoFrame(videoUri, videoLayerId, frameA, bufA) && engine.setVideoFrame(videoUri, videoLayerId, frameB, bufB)
+    } finally {
+        bufA.close()
+        bufB.close()
+    }
+    if (!okSet) return false
+
+    // Interpolasi ke bitmap hasil
+    val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val level = s.interpolationLevel
+    val params = floatArrayOf(
+        if (level == SmoothLevel.High) 2f else 8f,
+        if (level == SmoothLevel.High) 6f else 4f,
+        if (level == SmoothLevel.High) 8f else 4f,
+        if (level == SmoothLevel.High) 2f else 1f,
+        0.15f, 4f
+    )
+    val blur = when (s.motionBlur) {
+        MotionBlur.Low -> 90f
+        MotionBlur.Medium -> 180f
+        MotionBlur.High -> 360f
+        else -> 0f
+    }
+    var okInterp = false
+    try {
+        okInterp = engine.exportSession(scene, s.smoothing, s.fps) {
+            interpolateFrame(videoUri, videoLayerId, longArrayOf(frameA, frameB), t, interpolationMode, false, blur, params, result)
+        }
+    } finally {
+        if (!okInterp) result.recycle()
+    }
+    if (!okInterp) return false
+
+    // Copy hasil ke output buffer
+    var okCopy = false
+    val locked = buffer.lock()
+    try {
+        val byteBuffer = locked.byteBuffer
+        result.copyPixelsToBuffer(byteBuffer)
+        okCopy = true
+    } finally {
+        buffer.unlock()
+        result.recycle()
+    }
+    return okCopy
+}
+
 private suspend fun encode(
     engine: EngineThread, scene: Scene, s: ExportSettings, out: FileDescriptor, audio: AudioMix?, width: Int, height: Int, frames: Int,
     hotAtStart: Boolean, pauseMs: () -> Long, note: (UiText) -> Unit, looks: (FrameLooks) -> Unit, sample: IntArray?, checkStorage: () -> Unit, progress: (Float) -> Unit,
@@ -538,7 +633,7 @@ private suspend fun encode(
                 fun perFrame(ns: Long) = "%.1f".format(java.util.Locale.ROOT, ns / 1e6 / count.coerceAtLeast(1))
                 Log.i("AMExport", "$count frames in ${spent[2] / 1_000_000} ms; per frame: ${perFrame(spent[2])} ms, drawing ${perFrame(spent[0] - spent[1])} ms, waiting for copies ${perFrame(spent[1])} ms")
             }
-            val copies = turn || crop != null || ExportDebug.forceBuffers || (Build.VERSION.SDK_INT < 33 && !openGl()) || !stampsPresentTime() || SwapchainExports.crashed(engine.appContext)
+            val copies = turn || crop != null || ExportDebug.forceBuffers || (Build.VERSION.SDK_INT < 33 && !openGl()) || !stampsPresentTime() || SwapchainExports.crashed(engine.appContext) || interpolationMode != 0
             var fellBack = false
             val target = if (copies) 0L else try { attach(input) } catch (e: IllegalStateException) {
                 if (e is kotlinx.coroutines.CancellationException || e is ExportError) throw e
@@ -547,6 +642,17 @@ private suspend fun encode(
                 0L
             }
             val buffers = copies || fellBack
+            // Slow-mo / frame interpolation: Blend, Flow, or Ai
+            val interpolationMode = when (s.interpolation) {
+                FrameInterpolation.Blend -> 1
+                FrameInterpolation.Flow -> 2
+                FrameInterpolation.Ai -> 3
+                else -> 0
+            }
+            val videoLayer = scene.layers.firstOrNull { it.mediaFill?.video == true }
+            val videoLayerId = videoLayer?.id ?: -1L
+            val videoUri = videoLayer?.mediaFill?.uri ?: ""
+            val sceneFps = scene.fps.toDouble()
             fun <T> settingUp(make: () -> T): T = try { make() } catch (e: Exception) {
                 if (!fellBack || e is kotlinx.coroutines.CancellationException) throw e
                 throw ExportError(txt(R.string.export_error_codec_busy), e)
@@ -573,7 +679,7 @@ private suspend fun encode(
                             if (future.isDone) pending = null
                         }
                         try {
-                            val drawn = image.hardwareBuffer?.use { renderInto(it, frameTimeMs(scene, s.fps, k)) } ?: false
+                            val drawn = image.hardwareBuffer?.use { renderInterpolatedFrame(engine, scene, s, it, k, presentNs, interpolationMode, videoLayerId, videoUri, sceneFps, width, height) } ?: false
                             exportCheck(drawn) { txt(R.string.export_error_draw_frame, k.toString()) }
                             image.timestamp = presentNs
                             writer.queueInputImage(image)
@@ -610,7 +716,7 @@ private suspend fun encode(
                 try {
                     eachFrame({ checkFeed(feed.flush().also { spent[1] = feed.waitedNs }, frames - 1) }) { k, presentNs ->
                         checkFeed(feed.ready().also { spent[1] = feed.waitedNs }, k - 2)
-                        exportCheck(renderInto(feed.next, frameTimeMs(scene, s.fps, k))) { txt(R.string.export_error_draw_frame, k.toString()) }
+                        exportCheck(renderInterpolatedFrame(engine, scene, s, feed.next, k, presentNs, interpolationMode, videoLayerId, videoUri, sceneFps, width, height)) { txt(R.string.export_error_draw_frame, k.toString()) }
                         feed.send(presentNs)
                     }
                 } catch (t: Throwable) {
